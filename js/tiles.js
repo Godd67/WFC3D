@@ -256,9 +256,18 @@ function shell(rng) {
   return g;
 }
 
+// randomly lit room windows: warm emissive panes against the dark glass
+const LIT_GLASS = [0xffd98a, 0xffe9c0, 0xf7f3e6]; // warm amber, warm white, cool white
+function windowGlass(rng) {
+  if (rng() < 0.35) {
+    const c = LIT_GLASS[(rng() * LIT_GLASS.length) | 0];
+    return mat(c, { emissive: c, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.1 });
+  }
+  return mat(rng() < 0.82 ? PAL.glass : PAL.glassDark, { roughness: 0.3, metalness: 0.35 });
+}
+
 function windowSide(g, dir, rng) {
-  const glass = mat(rng() < 0.82 ? PAL.glass : PAL.glassDark,
-    { roughness: 0.3, metalness: 0.35 });
+  const glass = windowGlass(rng);
   const w = 0.52, h = 0.42, t = 0.05, y = 0.55;
   let m, sill;
   if (dir === 0) { m = box(t, h, w, glass, WALL + 0.005, y, 0); sill = box(0.07, 0.03, w + 0.06, mat(PAL.concrete), WALL + 0.02, y - h / 2 - 0.015, 0); }
@@ -300,7 +309,7 @@ function buildBalcony(rng, dir) {
   const g = shell(rng);
   for (let d = 0; d < 4; d++) if (d !== dir) windowSide(g, d, rng);
   // glass door onto the balcony (axis-aligned per dir)
-  const glass = mat(PAL.glassDark, { roughness: 0.3, metalness: 0.35 });
+  const glass = windowGlass(rng); // room light may spill onto the balcony door
   if (dir === 0) g.add(box(0.05, 0.62, 0.36, glass, WALL, 0.4, 0));
   if (dir === 1) g.add(box(0.05, 0.62, 0.36, glass, -WALL, 0.4, 0));
   if (dir === 2) g.add(box(0.36, 0.62, 0.05, glass, 0, 0.4, WALL));
@@ -421,7 +430,7 @@ function buildCornerNotch(rng) {
   g.add(box(0.94, 0.9, 0.94, mat(PAL.concreteDark), 0, -0.45, 0));  // foundation skirt
   g.add(box(0.66, 0.86, 0.96, plaster, 0.15, 0.51, 0));             // body recessed from -x
   g.add(box(1.0, 0.03, 1.0, mat(PAL.concrete), 0, 0.095, 0));       // storey band
-  g.add(box(0.05, 0.42, 0.52, mat(PAL.glass, { roughness: 0.3, metalness: 0.35 }),
+  g.add(box(0.05, 0.42, 0.52, windowGlass(rng),
     -0.185, 0.55, -0.18));                                          // window on recessed face
   g.add(box(0.05, 0.62, 0.34, mat(rng() < 0.5 ? PAL.door : PAL.doorAlt),
     -0.175, 0.39, 0.22));                                           // door in the recess
