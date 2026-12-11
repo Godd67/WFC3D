@@ -15,6 +15,8 @@ const STREAM_DEPTH = 0.85;
 const STREAM_HALF_WIDTH = 0.85;
 const TRIB_HALF_WIDTH = 0.5;   // tributaries are narrower than the main channel
 const TRIB_DEPTH = 0.55;       // and shallower, so inflows read as minor streams
+const ROAD_HALF_WIDTH = 0.55;  // dirt roads: wide, shallow depressions
+const ROAD_DEPTH = 0.18;
 
 function makeNoise(seed, nx, nz) {
   const r = (function mulberry32(a) {
@@ -100,6 +102,30 @@ function makeNoise(seed, nx, nz) {
     tributaries.push({ pts, merge: { x: xm, z: zm } });
   }
 
+  // country roads: one long dirt track crossing the map, gently winding, from
+  // one edge to the opposite side. Like the streams it is carved into the
+  // terrain, but much shallower and rendered as a dirt ribbon.
+  const roadSide = r() < 0.5 ? -1 : 1;
+  const road = {
+    from: { x: roadSide < 0 ? -1.2 : nx - 1 + 1.2, z: 2 + r() * (nz - 4) },
+    to: { x: roadSide < 0 ? nx - 1 + 1.2 : -1.2, z: 2 + r() * (nz - 4) },
+    bend: (r() - 0.5) * 8,
+    pts: [],
+  };
+  {
+    const cxp = (road.from.x + road.to.x) / 2 + road.bend * 0.4;
+    const czp = (road.from.z + road.to.z) / 2 + road.bend;
+    const N = 30;
+    for (let s = 0; s <= N; s++) {
+      const t = s / N, u = 1 - t;
+      road.pts.push({
+        x: u * u * road.from.x + 2 * u * t * cxp + t * t * road.to.x,
+        z: u * u * road.from.z + 2 * u * t * czp + t * t * road.to.z,
+        t,
+      });
+    }
+  }
+
   // nearest distance from (x,z) to a tributary polyline + path parameter t
   const tribInfo = (x, z, trib) => {
     let best = Infinity, bt = 0;
@@ -117,7 +143,10 @@ function makeNoise(seed, nx, nz) {
     return { d: best, t: bt };
   };
 
-  return { heightAt, streamX, streamDist, tributaries, tribInfo };
+  // nearest distance from (x,z) to the road polyline
+  const roadInfo = (x, z) => tribInfo(x, z, { pts: road.pts });
+
+  return { heightAt, streamX, streamDist, tributaries, tribInfo, road, roadInfo };
 }
 
 // Terrain model for one seed+grid: hills + carved stream, then house plateaus
@@ -163,25 +192,47 @@ export function makeTerrain(seed, nx, nz) {
     }
   }
 
-  return { H, streamMask, noise, tributaries, nx, nz };
+  // road carving + mask: shallow dirt depressions, kept out of the stream bed
+  // so the two never overlap. Roads win ties over the stream mask.
+  const roadMask = new Uint8Array(nx * nz);
+  const road = noise.road;
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      const { d } = noise.roadInfo(x, z);
+      if (d < ROAD_HALF_WIDTH) {
+        roadMask[z * nx + x] = 1;
+        if (!streamMask[z * nx + x]) {
+          const prof = 1 - d / ROAD_HALF_WIDTH;
+          H[z * nx + x] -= ROAD_DEPTH * prof;
+        }
+      }
+    }
+  }
+
+  return { H, streamMask, roadMask, noise, tributaries, road, nx, nz };
 }
 
-// Flatten a 3x3 plateau around each house cell so houses sit level.
+// Flatten a 3x3 plateau around each house cell so houses sit level. Road
+// depressions are left untouched so a road passing a farm keeps its shape.
 export function flattenHousePlateaus(terrain, houseCells) {
-  const { H, nx, nz } = terrain;
+  const { H, nx, nz, roadMask } = terrain;
+  const isRoad = (x, z) => roadMask && roadMask[z * nx + x];
   for (const [hx, hz] of houseCells) {
     let sum = 0, n = 0;
     for (let dz = -1; dz <= 1; dz++)
       for (let dx = -1; dx <= 1; dx++) {
         const x = hx + dx, z = hz + dz;
         if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+        if (isRoad(x, z)) continue;
         sum += H[z * nx + x]; n++;
       }
+    if (!n) continue;
     const avg = sum / n;
     for (let dz = -1; dz <= 1; dz++)
       for (let dx = -1; dx <= 1; dx++) {
         const x = hx + dx, z = hz + dz;
         if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+        if (isRoad(x, z)) continue;
         H[z * nx + x] = avg;
       }
   }
@@ -203,6 +254,7 @@ export function terrainHeightAt(terrain, gx, gz) {
 const CPAL = {
   grass: 0x5a9e4b, grassDark: 0x4a8a3e, grassLight: 0x6cb054,
   soil: 0x8a7352, sand: 0xc9b98a, water: 0x3f7fae,
+  road: 0x9c7b4f, roadDark: 0x7a5c38,
   leaf: 0x3f7d3a, leafDark: 0x2f6330, pine: 0x2e5d3b, trunk: 0x6d4c2f,
   fence: 0x9a7b52, sheep: 0xf0ead8, sheepDark: 0x2b2b2b,
   stone: 0x8d8d85, flower1: 0xe4574f, flower2: 0xf2c14e, flower3: 0xb06ad4,
@@ -270,6 +322,9 @@ cdef('rocks', 'Rocks', G, (rng) => {
 
 // stream
 cdef('stream', 'Stream', G, () => null); // water plane drawn by terrain mesh
+
+// dirt road: flat ground tile; the dirt ribbon is drawn by buildWaterMesh
+cdef('road', 'Dirt road', G, () => null);
 
 // fence (decorative; rules keep it away from houses via weights)
 cdef('fence', 'Fence', PROP, () => {
@@ -539,11 +594,12 @@ export function countryCfg(seed) {
   const nx = GRID_C.x, nz = GRID_C.z;
   const terrain = makeTerrain(seed, nx, nz);
   const streamMask = terrain.streamMask;
+  const roadMask = terrain.roadMask;
 
   return {
     nx, ny: 1, nz,
     tiles: CCTILES,
-    ctx: { terrain, streamMask },
+    ctx: { terrain, streamMask, roadMask },
     compatible(A, dir, B) {
       if (A.cat === HOUSE && B.cat === HOUSE) return false; // space farms out
       return true;
@@ -551,11 +607,12 @@ export function countryCfg(seed) {
     weightFor(tile, x, y, z) {
       const i = z * nx + x;
       if (streamMask[i]) return tile.id === 'stream' ? 40 : 0; // water only
+      if (roadMask[i]) return tile.id === 'road' ? 40 : 0;     // dirt road only
       switch (tile.id) {
         case 'meadow': return 9;
-        case 'flowers': return 2.6;
-        case 'bigtree': return 2.6;
-        case 'pinetree': return 2.2;
+        case 'flowers': return 2.2;
+        case 'bigtree': return 1.1;  // fewer, more spaced-out trees
+        case 'pinetree': return 0.9;
         case 'haystack': return 1.2;
         case 'rocks': return 1.0;
         case 'fence': return 1.6;
@@ -566,6 +623,7 @@ export function countryCfg(seed) {
         case 'farmhouse': return 0.18;
         case 'roundtower': return 0.12;
         case 'barn': return 0.08;
+        case 'road': return 0;       // roads only on carved road cells
         default: return 0;
       }
     },
@@ -582,7 +640,7 @@ function hash2(x, z) {
 }
 
 export function buildTerrainMesh(terrain) {
-  const { H, streamMask, noise, nx, nz } = terrain;
+  const { H, streamMask, roadMask, noise, nx, nz } = terrain;
   const group = new THREE.Group();
 
   const pos = [];
@@ -593,6 +651,8 @@ export function buildTerrainMesh(terrain) {
   const cC = new THREE.Color(CPAL.grassLight);
   const cSand = new THREE.Color(CPAL.sand);
   const cMud = new THREE.Color(CPAL.soil);
+  const cRoad = new THREE.Color(CPAL.road);
+  const cRoadDark = new THREE.Color(CPAL.roadDark);
   const tmp = new THREE.Color();
 
   const vertexHeight = (gx, gz) => {
@@ -611,6 +671,15 @@ export function buildTerrainMesh(terrain) {
         const x = gx + dx, z = gz + dz;
         if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
         if (streamMask[z * nx + x]) return true;
+      }
+    return false;
+  };
+  const nearRoad = (gx, gz) => {
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = gx + dx, z = gz + dz;
+        if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+        if (roadMask[z * nx + x]) return true;
       }
     return false;
   };
@@ -636,6 +705,18 @@ export function buildTerrainMesh(terrain) {
           if (streamMask[z * nx + x]) bedCount++;
         }
         if (bedCount === tot) tmp.lerp(cMud, 0.7);
+      }
+      if (nearRoad(gx, gz)) {
+        tmp.lerp(cRoad, 0.45);
+        // darker packed dirt where the vertex sits mostly inside the road bed
+        let rc = 0, tot = 0;
+        for (const [dx, dz] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) {
+          const x = gx + dx, z = gz + dz;
+          if (x < 0 || z < 0 || x >= nx || z >= nz) continue;
+          tot++;
+          if (roadMask[z * nx + x]) rc++;
+        }
+        if (rc === tot) tmp.lerp(cRoadDark, 0.6);
       }
       col.push(tmp.r, tmp.g, tmp.b);
     }
@@ -689,22 +770,41 @@ export function buildTerrainMesh(terrain) {
   return group;
 }
 
-// ---------- water ----------
-// Ribbons following the main stream centreline and each tributary inflow,
-// sitting in the carved channels.
+// ---------- water & dirt roads ----------
+// Ribbons following the main stream centreline, each tributary inflow and the
+// country road. The water surface is lifted above the banks: per sample the
+// highest terrain point under (and just beyond) the ribbon width is found and
+// the surface sits slightly above it, so streams never sink under the sand.
+// Roads hug their shallow carved beds instead, reading as sunken dirt tracks.
 export function buildWaterMesh(terrain) {
-  const { noise, tributaries, nx, nz } = terrain;
+  const { noise, tributaries, road, nx, nz } = terrain;
   const cx0 = (nx - 1) / 2, cz0 = (nz - 1) / 2;
-  const pos = [], idx = [];
-  let vi = 0;
+  const waterPos = [], waterIdx = [];
+  const roadPos = [], roadIdx = [];
 
-  // one ribbon: samples are {x, z} in cell coords; y follows the carved bed
-  const addRibbon = (samples, halfW) => {
+  // one ribbon: samples are {x, z} in cell coords. reach widens the
+  // perpendicular search for the surface height — water (reach 1.35) clears
+  // the banks; roads (reach 0) hug the bed centreline. Returns the new vi.
+  const addRibbon = (samples, halfW, lift, pos, idx, reach, vi) => {
     let prevValid = false;
-    for (const s of samples) {
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
       const valid = s.x > -0.4 && s.x < nx - 0.6;
       if (!valid) { prevValid = false; continue; }
-      const y = terrainHeightAt(terrain, s.x, s.z) + 0.12;
+      // path direction → perpendicular offsets across the ribbon
+      const a = samples[Math.max(0, i - 1)];
+      const b = samples[Math.min(samples.length - 1, i + 1)];
+      let tx = b.x - a.x, tz = b.z - a.z;
+      const tl = Math.hypot(tx, tz) || 1;
+      tx /= tl; tz /= tl;
+      const px = -tz, pz = tx;
+      // highest terrain point across (and beyond) the ribbon width
+      let bank = terrainHeightAt(terrain, s.x, s.z);
+      for (const k of [-reach, -reach * 0.45, reach * 0.45, reach]) {
+        const h = terrainHeightAt(terrain, s.x + px * halfW * k, s.z + pz * halfW * k);
+        if (h > bank) bank = h;
+      }
+      const y = bank + lift;
       pos.push(s.x - cx0 - halfW, y, s.z - cz0 - 0.5);
       pos.push(s.x - cx0 + halfW, y, s.z - cz0 - 0.5);
       if (prevValid) {
@@ -713,29 +813,48 @@ export function buildWaterMesh(terrain) {
       prevValid = true;
       vi += 2;
     }
+    return vi;
   };
 
-  // main stream ribbon
+  // main stream ribbon — surface just above the banks, never under the sand
   const mainSamples = [];
   for (let gz = -0.5; gz <= nz - 0.5 + 1e-6; gz += 0.3) {
     mainSamples.push({ x: noise.streamX(gz - cz0, nx, nz) + cx0, z: gz });
   }
-  addRibbon(mainSamples, STREAM_HALF_WIDTH * 0.8);
+  let wvi = addRibbon(mainSamples, STREAM_HALF_WIDTH * 1.05, 0.03, waterPos, waterIdx, 1.35, 0);
 
   // tributary ribbons — narrower; the bed eases into the main channel near
   // each merge (see makeTerrain), so the inflow meets the main stream flush.
   for (const trib of tributaries) {
-    addRibbon(trib.pts, TRIB_HALF_WIDTH * 0.8);
+    wvi = addRibbon(trib.pts, TRIB_HALF_WIDTH * 1.05, 0.03, waterPos, waterIdx, 1.35, wvi);
   }
 
-  if (!pos.length) return null;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-    color: CPAL.water, roughness: 0.25, metalness: 0.1,
-    transparent: true, opacity: 0.85, side: THREE.DoubleSide,
-  }));
-  return mesh;
+  // country road ribbon — dirt, hugging the shallow carved bed
+  addRibbon(road.pts, ROAD_HALF_WIDTH * 0.85, 0.04, roadPos, roadIdx, 0, 0);
+
+  const meshes = [];
+  if (waterPos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(waterPos, 3));
+    geo.setIndex(waterIdx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: CPAL.water, roughness: 0.25, metalness: 0.1,
+      transparent: true, opacity: 0.85, side: THREE.DoubleSide,
+    }));
+    mesh.name = 'stream-water';
+    meshes.push(mesh);
+  }
+  if (roadPos.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(roadPos, 3));
+    geo.setIndex(roadIdx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      color: CPAL.road, roughness: 0.95, metalness: 0, side: THREE.DoubleSide,
+    }));
+    mesh.name = 'country-road';
+    meshes.push(mesh);
+  }
+  return meshes.length ? meshes : null;
 }

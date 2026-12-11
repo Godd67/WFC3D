@@ -107,8 +107,8 @@ const countryProfile = {
   },
   terrainMeshes: (terrain) => {
     const g = buildTerrainMesh(terrain);
-    const water = buildWaterMesh(terrain);
-    if (water) g.add(water);
+    const extras = buildWaterMesh(terrain);
+    if (extras) for (const m of (Array.isArray(extras) ? extras : [extras])) g.add(m);
     return g;
   },
 };
