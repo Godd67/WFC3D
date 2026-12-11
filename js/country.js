@@ -13,8 +13,10 @@ import { mat, box, cyl, sph, cone, grp, windowGlass } from './tiles.js';
 const AMP = 1.35;        // hill amplitude
 const STREAM_DEPTH = 0.85;
 const STREAM_HALF_WIDTH = 0.85;
+const TRIB_HALF_WIDTH = 0.5;   // tributaries are narrower than the main channel
+const TRIB_DEPTH = 0.55;       // and shallower, so inflows read as minor streams
 
-function makeNoise(seed) {
+function makeNoise(seed, nx, nz) {
   const r = (function mulberry32(a) {
     return function () {
       a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -70,13 +72,58 @@ function makeNoise(seed) {
     return best;
   };
 
-  return { heightAt, streamX, streamDist };
+  // tributary inflows: 1–2 substreams that curve in from the map edge and merge
+  // into the main stream. Each path is a quadratic Bezier sampled into a
+  // polyline; t runs 0 at the edge source to 1 at the merge point.
+  const cz0 = (nz - 1) / 2;
+  const tributaries = [];
+  const nTrib = r() < 0.45 ? 2 : 1;
+  for (let i = 0; i < nTrib; i++) {
+    const side = r() < 0.5 ? -1 : 1;                 // edge the inflow comes from
+    const zm = 2 + r() * (nz - 4);                   // merge z (cell coords)
+    const ze = Math.max(0.5, Math.min(nz - 1.5, zm + (r() - 0.5) * 10));
+    const xe = side < 0 ? -1.2 : nx - 1 + 1.2;       // just outside the grid
+    const xm = streamX(zm - cz0, nx, nz) + (nx - 1) / 2; // merge on centreline, cell coords
+    const bend = (r() - 0.5) * 7;                    // bow the path
+    const cxp = (xe + xm) / 2 + bend * 0.35;
+    const czp = (ze + zm) / 2 + bend * side;
+    const pts = [];
+    const N = 26;
+    for (let s = 0; s <= N; s++) {
+      const t = s / N, u = 1 - t;
+      pts.push({
+        x: u * u * xe + 2 * u * t * cxp + t * t * xm,
+        z: u * u * ze + 2 * u * t * czp + t * t * zm,
+        t,
+      });
+    }
+    tributaries.push({ pts, merge: { x: xm, z: zm } });
+  }
+
+  // nearest distance from (x,z) to a tributary polyline + path parameter t
+  const tribInfo = (x, z, trib) => {
+    let best = Infinity, bt = 0;
+    const pts = trib.pts;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const abx = b.x - a.x, abz = b.z - a.z;
+      const len2 = abx * abx + abz * abz || 1e-9;
+      let u = ((x - a.x) * abx + (z - a.z) * abz) / len2;
+      u = u < 0 ? 0 : u > 1 ? 1 : u;
+      const dx = x - (a.x + abx * u), dz = z - (a.z + abz * u);
+      const d = Math.sqrt(dx * dx + dz * dz);
+      if (d < best) { best = d; bt = a.t + (b.t - a.t) * u; }
+    }
+    return { d: best, t: bt };
+  };
+
+  return { heightAt, streamX, streamDist, tributaries, tribInfo };
 }
 
 // Terrain model for one seed+grid: hills + carved stream, then house plateaus
 // are flattened once the WFC solution reveals which cells hold houses.
 export function makeTerrain(seed, nx, nz) {
-  const noise = makeNoise(seed);
+  const noise = makeNoise(seed, nx, nz);
   const H = new Float32Array(nx * nz);
 
   // base hills
@@ -97,7 +144,26 @@ export function makeTerrain(seed, nx, nz) {
     }
   }
 
-  return { H, streamMask, noise, nx, nz };
+  // tributary carving + mask: inflows merge into the main channel. Over the
+  // last stretch of each path the bed eases back up (smoothstep taper) so the
+  // inflow meets the main stream without a step in the water surface.
+  const tributaries = noise.tributaries;
+  for (const trib of tributaries) {
+    for (let z = 0; z < nz; z++) {
+      for (let x = 0; x < nx; x++) {
+        const { d, t } = noise.tribInfo(x, z, trib);
+        if (d < TRIB_HALF_WIDTH) {
+          streamMask[z * nx + x] = 1;
+          const prof = 1 - d / TRIB_HALF_WIDTH;            // 0..1 at centre
+          const k = Math.min(1, Math.max(0, (1 - t) / 0.5));
+          const ease = k * k * (3 - 2 * k);                // smoothstep taper
+          H[z * nx + x] -= TRIB_DEPTH * prof * ease;
+        }
+      }
+    }
+  }
+
+  return { H, streamMask, noise, tributaries, nx, nz };
 }
 
 // Flatten a 3x3 plateau around each house cell so houses sit level.
@@ -239,8 +305,10 @@ cdef('lamb', 'Lamb', PROP, (rng) => {
 });
 
 // ---------- houses ----------
-// All houses share one footprint (1 cell); floors/colour/roof style are rolled
-// at build time, so the same tile id produces many different houses.
+// All houses share one footprint (1 cell); floors, width, colours, roof style
+// and quirks (porches, side wings, rear extensions, bell towers, silos) are
+// rolled at build time, so the same tile id produces many different houses
+// with varied horizontal profiles.
 
 function houseWalls(w, d, floors, wallMat, rng) {
   const g = grp();
@@ -279,12 +347,22 @@ function gableRoof(w, d, roofMat, overhang = 0.12) {
   return g;
 }
 
+// Shed roof: one tilted slab — used for porches, wings and lean-tos so the
+// horizontal extensions don't all repeat the main gable. tilt is signed;
+// axis 'z' slopes along x (side wings), 'x' slopes along z (front/back).
+function shedRoof(w, d, roofMat, tilt, axis) {
+  const m = box(w + 0.08, 0.04, d + 0.08, roofMat, 0, 0, 0);
+  if (axis === 'z') m.rotation.z = tilt; else m.rotation.x = tilt;
+  return m;
+}
+
 function cottage(rng) {
   const floors = 1 + Math.floor(rng() * 2); // 1–2
-  const w = 0.62, d = 0.62;
+  const w = 0.5 + rng() * 0.2;              // varied width per build
+  const d = 0.55 + rng() * 0.12;
   const wallColors = [CPAL.wallCream, CPAL.wallWhite, CPAL.wallYellow, CPAL.wallPink];
   const wallMat = mat(wallColors[Math.floor(rng() * wallColors.length)]);
-  const roofMats = [CPAL.roofRed, CPAL.roofBrown, CPAL.roofSlate];
+  const roofMats = [CPAL.roofRed, CPAL.roofBrown, CPAL.roofSlate, CPAL.roofThatch];
   const roofMat = mat(roofMats[Math.floor(rng() * roofMats.length)]);
   const g = grp();
   g.add(box(0.94, 0.9, 0.94, mat(CPAL.concreteDark), 0, -0.45, 0)); // foundation skirt
@@ -295,12 +373,36 @@ function cottage(rng) {
   if (rng() < 0.6) { // chimney
     g.add(box(0.1, 0.35, 0.1, mat(CPAL.wallBrick), w * 0.3, floors * 0.5 + 0.35, -d * 0.2));
   }
+  // front porch: low shed roof on two posts
+  if (rng() < 0.4) {
+    const pw = Math.min(0.8, w + 0.1), pd = 0.2;
+    const postMat = mat(CPAL.fence);
+    g.add(box(0.05, 0.5, 0.05, postMat, -pw / 2 + 0.05, 0.25, d / 2 + pd - 0.04));
+    g.add(box(0.05, 0.5, 0.05, postMat, pw / 2 - 0.05, 0.25, d / 2 + pd - 0.04));
+    const pr = shedRoof(pw, pd, roofMat, 0.25, 'x');
+    pr.position.set(0, 0.55, d / 2 + pd / 2);
+    g.add(pr);
+  }
+  // side wing: one-storey annex attached sideways for a longer horizontal look
+  if (rng() < 0.55) {
+    const ww = 0.2 + rng() * 0.1;
+    const wd = d * (0.6 + rng() * 0.3);
+    const side = rng() < 0.5 ? -1 : 1;
+    const wx = side * (w / 2 + ww / 2 - 0.02);
+    const wh = 0.42;
+    g.add(box(ww, wh, wd, wallMat, wx, wh / 2, 0));
+    const wr = shedRoof(ww, wd, roofMat, -side * 0.4, 'z');
+    wr.position.set(wx, wh + 0.05, 0);
+    g.add(wr);
+    g.add(box(0.03, 0.16, 0.14, windowGlass(rng), wx + side * (ww / 2 + 0.005), 0.24, 0));
+  }
   return g;
 }
 
 function farmhouse(rng) {
   const floors = 1 + Math.floor(rng() * 3); // 1–3
-  const w = 0.72, d = 0.55;
+  const w = 0.55 + rng() * 0.2;             // varied width per build
+  const d = 0.45 + rng() * 0.15;
   const wallColors = [CPAL.wallWhite, CPAL.wallCream, CPAL.wallMint, CPAL.wallBlue, CPAL.wallBrick];
   const wallMat = mat(wallColors[Math.floor(rng() * wallColors.length)]);
   const roofMats = [CPAL.roofSlate, CPAL.roofBrown, CPAL.roofRed];
@@ -314,6 +416,24 @@ function farmhouse(rng) {
   g.add(roof);
   if (rng() < 0.5) {
     g.add(box(0.1, 0.4, 0.1, mat(CPAL.wallBrick), -w * 0.3, floors * 0.5 + 0.4, d * 0.15));
+  }
+  // rear wing: long one-storey extension behind the main block — the classic
+  // sprawling farm silhouette. Width varies per build.
+  if (rng() < 0.5) {
+    const ww = w * (0.8 + rng() * 0.4), wd = 0.25 + rng() * 0.12;
+    const wz = -(d / 2 + wd / 2 - 0.02);
+    g.add(box(ww, 0.45, wd, wallMat, 0, 0.225, wz));
+    const wr = shedRoof(ww, wd, roofMat, -0.35, 'x');
+    wr.position.set(0, 0.5, wz);
+    g.add(wr);
+    g.add(box(0.16, 0.16, 0.03, windowGlass(rng), ww * 0.3, 0.24, wz - wd / 2 - 0.005));
+  }
+  // cupola on the ridge of taller farmhouses
+  if (floors >= 2 && rng() < 0.3) {
+    const cy = floors * 0.5 + 0.42;
+    g.add(box(0.12, 0.12, 0.12, mat(CPAL.wallWhite), 0, cy, 0));
+    g.add(cone(0.11, 0.1, 4, roofMat, 0, cy + 0.11, 0));
+    g.children[g.children.length - 1].rotation.y = Math.PI / 4;
   }
   return g;
 }
@@ -340,23 +460,65 @@ function roundTower(rng) {
     }
   }
   g.add(cone(r + 0.14, 0.55, 12, roofMat, 0, h + 0.27, 0));
+  // occasional rectangular annex glued to the tower side
+  if (rng() < 0.4) {
+    const ww = 0.22 + rng() * 0.1, wd = 0.28;
+    const side = rng() < 0.5 ? -1 : 1;
+    const wx = side * (r + ww / 2 - 0.03);
+    g.add(box(ww, h * 0.8, wd, wallMat, wx, h * 0.4, 0));
+    const wr = shedRoof(ww, wd, roofMat, -side * 0.4, 'z');
+    wr.position.set(wx, h * 0.8 + 0.04, 0);
+    g.add(wr);
+  }
   return g;
 }
 
 function barn(rng) {
-  // wide red barn with a big gambrel-ish roof
+  // wide red barn with a gambrel-ish roof; quirks: bell tower, silo, lean-to
   const g = grp();
   g.add(box(0.94, 0.9, 0.94, mat(CPAL.concreteDark), 0, -0.45, 0));
   const wallMat = mat(CPAL.wallBrick); // reddish
-  g.add(box(0.78, 0.55, 0.6, wallMat, 0, 0.275, 0));
+  const bw = 0.55 + rng() * 0.2;       // varied barn width per build
+  const bd = 0.5 + rng() * 0.12;
+  const bh = 0.5 + rng() * 0.12;
+  g.add(box(bw, bh, bd, wallMat, 0, bh / 2, 0));
   // white trim door
-  g.add(box(0.24, 0.4, 0.03, mat(CPAL.wallWhite), 0, 0.2, 0.31));
+  g.add(box(0.24, 0.4, 0.03, mat(CPAL.wallWhite), 0, 0.2, bd / 2 + 0.01));
   // roof: two sloped slabs
-  const roofMat = mat(CPAL.roofSlate);
-  const s1 = box(0.86, 0.05, 0.42, roofMat, 0, 0.72, -0.14); s1.rotation.x = 0.5;
-  const s2 = box(0.86, 0.05, 0.42, roofMat, 0, 0.72, 0.14); s2.rotation.x = -0.5;
+  const roofMat = mat(rng() < 0.6 ? CPAL.roofSlate : CPAL.roofBrown);
+  const s1 = box(bw + 0.1, 0.05, bd * 0.75, roofMat, 0, bh + 0.16, -bd * 0.25); s1.rotation.x = 0.5;
+  const s2 = box(bw + 0.1, 0.05, bd * 0.75, roofMat, 0, bh + 0.16, bd * 0.25); s2.rotation.x = -0.5;
   g.add(s1, s2);
-  g.add(box(0.86, 0.06, 0.1, roofMat, 0, 0.83, 0)); // ridge
+  g.add(box(bw + 0.1, 0.06, 0.1, roofMat, 0, bh + 0.3, 0)); // ridge
+  // bell tower: tall narrow tower off the ridge with a belfry opening, a small
+  // bell and a pyramidal cap — the classic barn quirk.
+  if (rng() < 0.55) {
+    const th = 0.55 + rng() * 0.25;
+    const tx = (rng() - 0.5) * bw * 0.4;
+    g.add(box(0.14, th, 0.14, wallMat, tx, bh + th / 2, 0));
+    g.add(box(0.17, 0.11, 0.17, mat(CPAL.trunk), tx, bh + th - 0.09, 0)); // belfry frame
+    g.add(box(0.06, 0.07, 0.06, mat(CPAL.wallYellow), tx, bh + th - 0.09, 0)); // bell
+    g.add(cone(0.14, 0.18, 4, roofMat, tx, bh + th + 0.09, 0));
+    g.children[g.children.length - 1].rotation.y = Math.PI / 4;
+  }
+  // silo: cylindrical grain bin attached to one end
+  if (rng() < 0.4) {
+    const sr = 0.1 + rng() * 0.03;
+    const side = rng() < 0.5 ? -1 : 1;
+    const sx = side * (bw / 2 + sr + 0.02);
+    const sh = bh + 0.2 + rng() * 0.2;
+    g.add(cyl(sr, sr, sh, 10, mat(CPAL.stone), sx, sh / 2, 0));
+    g.add(cone(sr + 0.02, 0.12, 10, roofMat, sx, sh + 0.06, 0));
+  }
+  // lean-to annex along the back wall
+  if (rng() < 0.35) {
+    const aw = bw * (0.6 + rng() * 0.3), ad = 0.2 + rng() * 0.08;
+    const az = -(bd / 2 + ad / 2 - 0.02);
+    g.add(box(aw, 0.3, ad, wallMat, 0, 0.15, az));
+    const ar = shedRoof(aw, ad, roofMat, -0.35, 'x');
+    ar.position.set(0, 0.34, az);
+    g.add(ar);
+  }
   return g;
 }
 
@@ -528,28 +690,44 @@ export function buildTerrainMesh(terrain) {
 }
 
 // ---------- water ----------
-// A ribbon following the stream centreline, sitting in the carved channel.
+// Ribbons following the main stream centreline and each tributary inflow,
+// sitting in the carved channels.
 export function buildWaterMesh(terrain) {
-  const { noise, nx, nz } = terrain;
+  const { noise, tributaries, nx, nz } = terrain;
   const cx0 = (nx - 1) / 2, cz0 = (nz - 1) / 2;
-  const halfW = STREAM_HALF_WIDTH * 0.8;
   const pos = [], idx = [];
   let vi = 0;
-  let prevValid = false;
 
-  for (let gz = -0.5; gz <= nz - 0.5 + 1e-6; gz += 0.3) {
-    const gx = noise.streamX(gz - cz0, nx, nz) + cx0;
-    const valid = gx > -0.4 && gx < nx - 0.6;
-    if (!valid) { prevValid = false; continue; }
-    const y = terrainHeightAt(terrain, gx, gz) + 0.12;
-    pos.push(gx - cx0 - halfW, y, gz - cz0 - 0.5);
-    pos.push(gx - cx0 + halfW, y, gz - cz0 - 0.5);
-    if (prevValid) {
-      idx.push(vi - 2, vi, vi - 1, vi - 1, vi, vi + 1);
+  // one ribbon: samples are {x, z} in cell coords; y follows the carved bed
+  const addRibbon = (samples, halfW) => {
+    let prevValid = false;
+    for (const s of samples) {
+      const valid = s.x > -0.4 && s.x < nx - 0.6;
+      if (!valid) { prevValid = false; continue; }
+      const y = terrainHeightAt(terrain, s.x, s.z) + 0.12;
+      pos.push(s.x - cx0 - halfW, y, s.z - cz0 - 0.5);
+      pos.push(s.x - cx0 + halfW, y, s.z - cz0 - 0.5);
+      if (prevValid) {
+        idx.push(vi - 2, vi, vi - 1, vi - 1, vi, vi + 1);
+      }
+      prevValid = true;
+      vi += 2;
     }
-    prevValid = true;
-    vi += 2;
+  };
+
+  // main stream ribbon
+  const mainSamples = [];
+  for (let gz = -0.5; gz <= nz - 0.5 + 1e-6; gz += 0.3) {
+    mainSamples.push({ x: noise.streamX(gz - cz0, nx, nz) + cx0, z: gz });
   }
+  addRibbon(mainSamples, STREAM_HALF_WIDTH * 0.8);
+
+  // tributary ribbons — narrower; the bed eases into the main channel near
+  // each merge (see makeTerrain), so the inflow meets the main stream flush.
+  for (const trib of tributaries) {
+    addRibbon(trib.pts, TRIB_HALF_WIDTH * 0.8);
+  }
+
   if (!pos.length) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
