@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WFC City Block — 3D Wave Function Collapse</title>
+<title>WFC — 3D Wave Function Collapse</title>
 <style>
   :root{
     --panel: rgba(15,19,27,.85);
@@ -33,6 +33,8 @@
   #seedRow span{font-size:11px;color:var(--dim);white-space:nowrap}
   #seed{flex:1;background:#10141c;border:1px solid var(--line);color:var(--txt);
     border-radius:8px;padding:7px 9px;font-size:12.5px;font-family:ui-monospace,Consolas,monospace}
+  select{background:#10141c;border:1px solid var(--line);color:var(--txt);
+    border-radius:8px;padding:7px 9px;font-size:12.5px;width:100%;cursor:pointer}
   #stats{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);
     font-size:11.5px;color:var(--dim);line-height:1.7}
   #stats b{color:var(--txt);font-weight:600}
@@ -58,12 +60,16 @@
   <div id="scene"></div>
 
   <div id="ui" class="panel">
-    <h1>WFC City Block</h1>
-    <div class="sub">Wave Function Collapse in 3D. Every run solves a fresh random
-      city block: streets, sidewalks, rooms &amp; facades, balconies, stairs,
-      drain pipes, fans, AC units and roofs.</div>
+    <h1>WFC — 3D Wave Function Collapse</h1>
+    <div class="sub" id="uiSub">Every run solves a fresh random scene.</div>
     <div class="row">
-      <button id="btnGen" class="primary">Generate city</button>
+      <select id="profile" title="Scene profile">
+        <option value="city">City block</option>
+        <option value="country">Country side</option>
+      </select>
+    </div>
+    <div class="row">
+      <button id="btnGen" class="primary">Generate</button>
       <button id="btnSeed" title="New random seed">New seed</button>
     </div>
     <div class="row">
@@ -86,17 +92,7 @@
 
   <div id="legend" class="panel">
     <h2>Tile set</h2>
-    <div class="item"><span class="sw" style="background:#3a3f47"></span>Street / crosswalk</div>
-    <div class="item"><span class="sw" style="background:#b9bec6"></span>Sidewalk</div>
-    <div class="item"><span class="sw" style="background:#6fa05a"></span>Grass lot</div>
-    <div class="item"><span class="sw" style="background:#d8cfc2"></span>Room floor / facade</div>
-    <div class="item"><span class="sw" style="background:#8a5a44"></span>Entrance door</div>
-    <div class="item"><span class="sw" style="background:#c9b8a0"></span>Balcony floor</div>
-    <div class="item"><span class="sw" style="background:#9aa3ad"></span>External stairs</div>
-    <div class="item"><span class="sw" style="background:#7d8a94"></span>Sewer / drain pipe</div>
-    <div class="item"><span class="sw" style="background:#5b6470"></span>Wall fan / AC unit</div>
-    <div class="item"><span class="sw" style="background:#8f9aa5"></span>Flat roof + HVAC</div>
-    <div class="item"><span class="sw" style="background:#e0b25a"></span>Street lamp / bollard</div>
+    <div id="legendItems"></div>
   </div>
 
   <div id="hint">drag — orbit · wheel — zoom · right-drag — pan · press G to generate</div>

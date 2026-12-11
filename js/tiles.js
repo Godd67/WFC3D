@@ -23,7 +23,7 @@ export const PAL = {
 const _geo = new Map();
 const _mat = new Map();
 
-function mat(color, opts) {
+export function mat(color, opts) {
   const key = color + (opts ? JSON.stringify(opts) : '');
   let m = _mat.get(key);
   if (!m) {
@@ -34,7 +34,7 @@ function mat(color, opts) {
   return m;
 }
 
-function box(w, h, d, material, x = 0, y = 0, z = 0) {
+export function box(w, h, d, material, x = 0, y = 0, z = 0) {
   const key = 'b' + w + ',' + h + ',' + d;
   let g = _geo.get(key);
   if (!g) { g = new THREE.BoxGeometry(w, h, d); _geo.set(key, g); }
@@ -43,7 +43,7 @@ function box(w, h, d, material, x = 0, y = 0, z = 0) {
   return m;
 }
 
-function cyl(rTop, rBot, h, seg, material, x = 0, y = 0, z = 0) {
+export function cyl(rTop, rBot, h, seg, material, x = 0, y = 0, z = 0) {
   const key = 'c' + rTop + ',' + rBot + ',' + h + ',' + seg;
   let g = _geo.get(key);
   if (!g) { g = new THREE.CylinderGeometry(rTop, rBot, h, seg); _geo.set(key, g); }
@@ -52,7 +52,7 @@ function cyl(rTop, rBot, h, seg, material, x = 0, y = 0, z = 0) {
   return m;
 }
 
-function sph(r, material, x = 0, y = 0, z = 0) {
+export function sph(r, material, x = 0, y = 0, z = 0) {
   const key = 's' + r;
   let g = _geo.get(key);
   if (!g) { g = new THREE.SphereGeometry(r, 10, 8); _geo.set(key, g); }
@@ -61,7 +61,7 @@ function sph(r, material, x = 0, y = 0, z = 0) {
   return m;
 }
 
-function cone(r, h, seg, material, x = 0, y = 0, z = 0) {
+export function cone(r, h, seg, material, x = 0, y = 0, z = 0) {
   const key = 'k' + r + ',' + h + ',' + seg;
   let g = _geo.get(key);
   if (!g) { g = new THREE.ConeGeometry(r, h, seg); _geo.set(key, g); }
@@ -70,7 +70,7 @@ function cone(r, h, seg, material, x = 0, y = 0, z = 0) {
   return m;
 }
 
-function grp(...children) {
+export function grp(...children) {
   const g = new THREE.Group();
   for (const c of children) g.add(c);
   return g;
@@ -258,7 +258,7 @@ function shell(rng) {
 
 // randomly lit room windows: warm emissive panes against the dark glass
 const LIT_GLASS = [0xffd98a, 0xffe9c0, 0xf7f3e6]; // warm amber, warm white, cool white
-function windowGlass(rng) {
+export function windowGlass(rng) {
   if (rng() < 0.35) {
     const c = LIT_GLASS[(rng() * LIT_GLASS.length) | 0];
     return mat(c, { emissive: c, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.1 });

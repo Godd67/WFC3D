@@ -1,13 +1,12 @@
-// js/wfc.js — 3D Wave Function Collapse solver + city-block rules
+// js/wfc.js — generic Wave Function Collapse solver (backtracking) + city rules
 // Includes backtrack-based recovery: when two independently collapsed tiles
 // impose contradictory constraints on a third cell, the solver unwinds the
 // most recent decisions (undo log) and retries with different tile choices.
+// The solver is parameterised by a config so profiles can supply their own
+// grid, tile table, weights and adjacency rules (see js/profiles.js).
 import { TILES, CAT, isGroundCat } from './tiles.js';
 
 export const GRID = { x: 25, y: 8, z: 25 };
-const NX = GRID.x, NY = GRID.y, NZ = GRID.z;
-const NCELL = NX * NY * NZ;
-const NT = TILES.length;
 
 // directions: 0=+x  1=-x  2=+y  3=-y  4=+z  5=-z
 const DX = [1, -1, 0, 0, 0, 0];
@@ -181,39 +180,52 @@ export function compatible(A, dir, B) {
 
 // ---------------- solver ----------------
 export class WFC {
-  constructor(rng) {
+  // cfg: { nx, ny, nz, tiles, weightFor(tile,x,y,z,ctx) -> weight,
+  //        compatible(A,dir,B) -> bool, ctx? }
+  // Cells with a single candidate (weight 0 everywhere but one tile) are
+  // forced during initialization/propagation; no pre-placement needed.
+  constructor(rng, cfg) {
+    cfg = cfg || cityCfg;
+    this.cfg = cfg;
     this.rng = rng;
-    this.poss = new Uint8Array(NCELL * NT);   // possibility flags
-    this.count = new Int16Array(NCELL);
-    this.collapsed = new Uint8Array(NCELL);
-    this.tileOf = new Int16Array(NCELL).fill(-1);
+    this.nx = cfg.nx; this.ny = cfg.ny; this.nz = cfg.nz;
+    this.tiles = cfg.tiles;
+    this.NT = this.tiles.length;
+    this.NCELL = this.nx * this.ny * this.nz;
+    this.weightFor = cfg.weightFor;
+    this.compatible = cfg.compatible;
+    this.ctx = cfg.ctx || null;
+    this.poss = new Uint8Array(this.NCELL * this.NT);   // possibility flags
+    this.count = new Int16Array(this.NCELL);
+    this.collapsed = new Uint8Array(this.NCELL);
+    this.tileOf = new Int16Array(this.NCELL).fill(-1);
     this.order = [];                          // collapse order for animation
     this.contradiction = false;
     this.stack = [];                          // propagation work stack
     this.frames = [];                         // decision frames (backtracking)
     this.backtracks = 0;                      // frames unwound so far (UI resync signal)
-    this.logJ = new Int32Array(NCELL);        // undo log: poss[j*NT+t] zeroed
-    this.logT = new Int32Array(NCELL);
+    this.logJ = new Int32Array(this.NCELL);        // undo log: poss[j*NT+t] zeroed
+    this.logT = new Int32Array(this.NCELL);
     this.logN = 0;
     this._nCollapsed = 0;
 
-    for (let i = 0; i < NCELL; i++) this._initCell(i);
+    for (let i = 0; i < this.NCELL; i++) this._initCell(i);
   }
 
-  _idx(x, y, z) { return (y * NZ + z) * NX + x; }
+  _idx(x, y, z) { return (y * this.nz + z) * this.nx + x; }
 
   _initCell(i) {
-    const x = i % NX, z = ((i / NX) | 0) % NZ, y = (i / (NX * NZ)) | 0;
+    const x = i % this.nx, z = ((i / this.nx) | 0) % this.nz, y = (i / (this.nx * this.nz)) | 0;
+    const base = i * this.NT;
     let c = 0;
-    const base = i * NT;
-    for (let t = 0; t < NT; t++) {
-      if (weightFor(TILES[t], x, y, z) > 0) { this.poss[base + t] = 1; c++; }
+    for (let t = 0; t < this.NT; t++) {
+      if (this.weightFor(this.tiles[t], x, y, z, this.ctx) > 0) { this.poss[base + t] = 1; c++; }
     }
     this.count[i] = c;
     if (c === 0) this.contradiction = true;
   }
 
-  get done() { return this._nCollapsed === NCELL || this.contradiction; }
+  get done() { return this._nCollapsed === this.NCELL || this.contradiction; }
 
   _logPush(j, t) {
     if (this.logN === this.logJ.length) {
@@ -229,8 +241,8 @@ export class WFC {
   // be undone later; zeroes (and logs) every other candidate of the cell.
   _collapse(i, t) {
     this.frames.push({ i, t, logStart: this.logN });
-    const base = i * NT;
-    for (let u = 0; u < NT; u++) {
+    const base = i * this.NT;
+    for (let u = 0; u < this.NT; u++) {
       if (u !== t && this.poss[base + u]) { this.poss[base + u] = 0; this._logPush(i, u); }
     }
     this.collapsed[i] = 1;
@@ -249,7 +261,7 @@ export class WFC {
       this.backtracks++;
       for (let k = this.logN - 1; k >= f.logStart; k--) {
         const j = this.logJ[k], t = this.logT[k];
-        this.poss[j * NT + t] = 1;
+        this.poss[j * this.NT + t] = 1;
         this.count[j]++;
       }
       this.logN = f.logStart;
@@ -259,7 +271,7 @@ export class WFC {
       const e = this.order[this.order.length - 1];
       if (e && e.cell === f.i) this.order.pop();
       // forbid the tile that failed here; the caller retries with the rest
-      this.poss[f.i * NT + f.t] = 0;
+      this.poss[f.i * this.NT + f.t] = 0;
       this.count[f.i]--;
       if (this.count[f.i] > 0) return true;
     }
@@ -269,7 +281,7 @@ export class WFC {
   // Pick the global min-entropy cell, collapse it, then propagate.
   _tryCollapse() {
     let best = -1, bestCount = 999, ties = 0;
-    for (let i = 0; i < NCELL; i++) {
+    for (let i = 0; i < this.NCELL; i++) {
       if (this.collapsed[i]) continue;
       const c = this.count[i];
       if (c < bestCount) { bestCount = c; best = i; ties = 1; }
@@ -281,14 +293,14 @@ export class WFC {
     }
     if (best < 0) return null;
 
-    const x = best % NX, z = ((best / NX) | 0) % NZ, y = (best / (NX * NZ)) | 0;
+    const x = best % this.nx, z = ((best / this.nx) | 0) % this.nz, y = (best / (this.nx * this.nz)) | 0;
     // weighted random choice among possibilities
-    const base = best * NT;
+    const base = best * this.NT;
     let total = 0;
     const cand = [];
-    for (let t = 0; t < NT; t++) {
+    for (let t = 0; t < this.NT; t++) {
       if (this.poss[base + t]) {
-        const w = weightFor(TILES[t], x, y, z);
+        const w = this.weightFor(this.tiles[t], x, y, z, this.ctx);
         total += w; cand.push([t, w]);
       }
     }
@@ -325,19 +337,19 @@ export class WFC {
       const i = this.stack.pop();
       const ti = this.tileOf[i];
       if (ti < 0) continue;                 // safety: never propagate from an uncollapsed cell
-      const A = TILES[ti];
-      const x = i % NX, z = ((i / NX) | 0) % NZ, y = (i / (NX * NZ)) | 0;
+      const A = this.tiles[ti];
+      const x = i % this.nx, z = ((i / this.nx) | 0) % this.nz, y = (i / (this.nx * this.nz)) | 0;
       for (let d = 0; d < 6; d++) {
         const nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
-        if (nx < 0 || nx >= NX || ny < 0 || ny >= NY || nz < 0 || nz >= NZ) continue;
+        if (nx < 0 || nx >= this.nx || ny < 0 || ny >= this.ny || nz < 0 || nz >= this.nz) continue;
         const j = this._idx(nx, ny, nz);
         if (this.collapsed[j]) continue;
-        const base = j * NT;
+        const base = j * this.NT;
         let removed = 0;
-        for (let t = 0; t < NT; t++) {
+        for (let t = 0; t < this.NT; t++) {
           if (!this.poss[base + t]) continue;
-          const cand = TILES[t];
-          if (!compatible(A, d, cand) || !compatible(cand, OPP[d], A)) {
+          const cand = this.tiles[t];
+          if (!this.compatible(A, d, cand) || !this.compatible(cand, OPP[d], A)) {
             this.poss[base + t] = 0;
             this._logPush(j, t);
             removed++;
@@ -349,7 +361,7 @@ export class WFC {
           if (this.count[j] === 1) {
             // forced cell — collapse it now so propagation can continue from it
             let sole = -1;
-            for (let t = 0; t < NT; t++) if (this.poss[base + t]) { sole = t; break; }
+            for (let t = 0; t < this.NT; t++) if (this.poss[base + t]) { sole = t; break; }
             if (sole >= 0) {
               this._collapse(j, sole);
               this.stack.push(j);
@@ -364,8 +376,18 @@ export class WFC {
     let guard = 0;
     // step() always either collapses a cell, unwinds frames, or leaves the
     // grid contradictory — so this loop always makes progress or terminates.
-    while (!this.contradiction && !this.done && guard++ < NCELL * 64) this.step();
+    while (!this.contradiction && !this.done && guard++ < this.NCELL * 64) this.step();
     if (!this.contradiction && !this.done) this.contradiction = true; // safety valve
     return this;
   }
 }
+
+// ---------------- city profile config ----------------
+// The original city-block rules (zone weights + adjacency). Registered as a
+// profile in js/profiles.js; WFC defaults to it so `new WFC(rng)` keeps working.
+export const cityCfg = {
+  nx: GRID.x, ny: GRID.y, nz: GRID.z,
+  tiles: TILES,
+  weightFor,
+  compatible,
+};
