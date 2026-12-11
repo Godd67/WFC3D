@@ -54,19 +54,48 @@ export function weightFor(tile, x, y, z) {
       if (tile.id === 'bench') return 1;
       return 0;
     }
-    return tile.id === 'lot' ? 8 : 0;
+    // interior ground: building lots compete with green park plots
+    if (tile.cat === CAT.PLOT) return 10;
+    switch (tile.id) {
+      case 'park_meadow': return 1.6;
+      case 'park_trees': return 1.2;
+      case 'park_hill': return 1.0;
+      case 'park_pond': return 0.7;
+      case 'park_path': return 0.5;
+      default: return 0;
+    }
   }
 
   // above ground: road corridors AND the sidewalk ring stay clear air, so
   // buildings/roofs only ever sit on interior lots (never float over streets)
   if (road || ring) return tile.id === 'empty' ? 1 : 0;
+  if (tile.cat === CAT.PARK) return 0;        // parks never rise above ground level
   if (isGroundCat(tile.cat)) return 0;
-  if (tile.cat === CAT.EMPTY) return 1.2;
+  // extra air at floor level lets WFC carve notches into building footprints
+  if (tile.cat === CAT.EMPTY) return y === 1 ? 2.2 : 1.2;
   if (tile.cat === CAT.ROOF) {
-    // buildings are capped at y=5 and roofs need BUILDING directly below,
-    // so a roof can never exist at y>=7
+    // Buildings are capped at y=5 and roofs need BUILDING directly below, so
+    // a roof can never exist at y>=7. When the storey above collapses to EMPTY
+    // the BUILDING candidates here are pruned (BUILDING.up forbids air), so
+    // each storey competes as {ROOF tiles, EMPTY}: the roof weight below sets
+    // the per-storey cap probability q(y) = Wroof/(Wroof+Wair). A ramp (low at
+    // y=6, high at y=2) yields a mixed skyline of 2..6 storey buildings
+    // instead of uniform towers. Pitched roofs stay the signature of low,
+    // small houses: strong at y<=2, barely alive above so they never crown
+    // tall towers (kept > 0 so storey candidate counts stay ordered).
     if (y >= 7) return 0;
-    return y === 1 ? 1.5 : y === 2 ? 3 : y === 3 ? 6 : 10;
+    const ramp = y === 6 ? 0.07 : y === 5 ? 0.14 : y === 4 ? 0.26 : y === 3 ? 0.62 : 0.85;
+    let w = 0;
+    switch (tile.id) {
+      case 'roof': w = 3; break;
+      case 'roof_hvac': w = 2; break;
+      case 'roof_access': w = y === 1 ? 1 : 2; break;
+      case 'roof_pitched': w = y <= 2 ? 3.5 : 0.6; break;
+      case 'roof_garden': w = 1.5; break;
+      case 'roof_solar': w = 1.5; break;
+      default: return 0;
+    }
+    return w * ramp;
   }
 
   // BUILDING family
@@ -74,6 +103,8 @@ export function weightFor(tile, x, y, z) {
   switch (tile.id) {
     case 'facade': return 5;
     case 'wall': return 1.5;
+    case 'corner': return 1.0;
+    case 'corner_notch': return 0.7;
     case 'door': return y === 1 ? 2 : 0;      // entrances only at ground level
     default:
       if (tile.id.startsWith('balcony')) return 1.2;
@@ -87,7 +118,7 @@ export function weightFor(tile, x, y, z) {
 
 // ---------------- compatibility ----------------
 // Can tile A (at cell c) face tile B (at c + dir)?
-function compatible(A, dir, B) {
+export function compatible(A, dir, B) {
   const up = dir === 2, down = dir === 3;
 
   // per-tile face constraints (balconies/stairs/pipes/fans need open air in front);
@@ -121,12 +152,12 @@ function compatible(A, dir, B) {
         return B.cat === CAT.EMPTY || B.cat === CAT.BUILDING || B.cat === CAT.ROOF;
       }
       if (down) return true;
-      return B.cat === CAT.SIDEWALK || B.cat === CAT.STREET || B.cat === CAT.PLOT;
+      return B.cat === CAT.SIDEWALK || B.cat === CAT.STREET || B.cat === CAT.PLOT || B.cat === CAT.PARK;
 
     case CAT.PLOT:
       if (up) return B.cat === CAT.EMPTY || B.cat === CAT.BUILDING;
       if (down) return true;
-      return B.cat === CAT.PLOT || B.cat === CAT.SIDEWALK || B.cat === CAT.STREET;
+      return B.cat === CAT.PLOT || B.cat === CAT.SIDEWALK || B.cat === CAT.STREET || B.cat === CAT.PARK;
 
     case CAT.BUILDING:
       if (down) return B.cat === CAT.BUILDING || B.cat === CAT.PLOT || B.cat === CAT.SIDEWALK;
@@ -137,6 +168,13 @@ function compatible(A, dir, B) {
       if (down) return B.cat === CAT.BUILDING;             // roofs sit on buildings
       if (up) return B.cat === CAT.EMPTY;
       return B.cat === CAT.ROOF || B.cat === CAT.BUILDING;
+
+    case CAT.PARK:
+      // parks are ground cover only: nothing may build above them, and they
+      // merge with each other or border lots / sidewalk rings
+      if (up) return B.cat === CAT.EMPTY;
+      if (down) return true;
+      return B.cat === CAT.PARK || B.cat === CAT.PLOT || B.cat === CAT.SIDEWALK;
   }
   return true;
 }

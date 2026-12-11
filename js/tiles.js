@@ -11,11 +11,12 @@ export const PAL = {
   glass: 0x2a3947, glassDark: 0x1d2733,
   door: 0x7c4a33, doorAlt: 0x4a5a6a,
   metal: 0x9aa3ad, metalDark: 0x565f6a, metalLight: 0xc2c9d1,
-  roofDeck: 0x8f9aa5, hvac: 0xaeb6bf,
+  roofDeck: 0x8f9aa5, hvac: 0xaeb6bf, solar: 0x274b7a,
   fanBlade: 0x39404a, fanHub: 0x6a737e,
   trunk: 0x6b4a32, leaf: 0x4e7d43, leafAlt: 0x5f9150,
   lampGlow: 0xffe2a8, terracotta: 0xb06a4d, wood: 0x9a7248,
   brick: 0x9c5f47,
+  pond: 0x4d7fa0, flowerA: 0xe46a6a, flowerB: 0xe8c14a, flowerC: 0xc77bd4,
 };
 
 // ---------- caches ----------
@@ -55,6 +56,15 @@ function sph(r, material, x = 0, y = 0, z = 0) {
   const key = 's' + r;
   let g = _geo.get(key);
   if (!g) { g = new THREE.SphereGeometry(r, 10, 8); _geo.set(key, g); }
+  const m = new THREE.Mesh(g, material);
+  m.position.set(x, y, z);
+  return m;
+}
+
+function cone(r, h, seg, material, x = 0, y = 0, z = 0) {
+  const key = 'k' + r + ',' + h + ',' + seg;
+  let g = _geo.get(key);
+  if (!g) { g = new THREE.ConeGeometry(r, h, seg); _geo.set(key, g); }
   const m = new THREE.Mesh(g, material);
   m.position.set(x, y, z);
   return m;
@@ -105,6 +115,87 @@ function buildLot(rng) {
   if (rng() < 0.3) {                        // small bush
     g.add(sph(0.13, mat(PAL.leafAlt), (rng() - 0.5) * 0.5, 0.16, (rng() - 0.5) * 0.5));
   }
+  return g;
+}
+
+// ---------- parks (unoccupied green squares) ----------
+function tree(rng, x, y, z, s = 1) {
+  const g = new THREE.Group();
+  const h = (0.3 + rng() * 0.22) * s;
+  g.add(cyl(0.032 * s, 0.05 * s, h, 7, mat(PAL.trunk), 0, h / 2, 0));
+  const leaf = mat(rng() < 0.5 ? PAL.leaf : PAL.leafAlt);
+  g.add(sph(0.15 * s, leaf, 0, h + 0.08 * s, 0));
+  g.add(sph(0.1 * s, leaf, 0.08 * s, h, 0.05 * s));
+  g.add(sph(0.09 * s, leaf, -0.07 * s, h + 0.02 * s, -0.05 * s));
+  g.position.set(x, y, z);
+  return g;
+}
+
+function parkBase(rng) {
+  const g = new THREE.Group();
+  g.add(box(1, 0.1, 1, mat(rng() < 0.6 ? PAL.grass : PAL.grassDark), 0, 0.05, 0));
+  return g;
+}
+
+function buildParkMeadow(rng) {
+  const g = grp(parkBase(rng));
+  const cols = [PAL.flowerA, PAL.flowerB, PAL.flowerC];
+  for (let i = 0; i < 7; i++) {             // wildflowers
+    const c = cols[(rng() * cols.length) | 0];
+    g.add(sph(0.035, mat(c), (rng() - 0.5) * 0.8, 0.13, (rng() - 0.5) * 0.8));
+  }
+  if (rng() < 0.5)                          // bush
+    g.add(sph(0.12, mat(PAL.leafAlt), (rng() - 0.5) * 0.5, 0.16, (rng() - 0.5) * 0.5));
+  return g;
+}
+
+function buildParkHill(rng) {
+  const g = grp(parkBase(rng));
+  const mound = sph(0.44, mat(rng() < 0.5 ? PAL.grass : PAL.grassDark), 0, 0.06, 0);
+  mound.scale.set(1, 0.5, 1);               // squashed grassy hill
+  g.add(mound);
+  const mound2 = sph(0.26, mat(PAL.grassDark), 0.22, 0.05, -0.18);
+  mound2.scale.set(1, 0.45, 1);
+  g.add(mound2);
+  if (rng() < 0.7)                          // tree crowning the hill
+    g.add(tree(rng, (rng() - 0.5) * 0.15, 0.24, (rng() - 0.5) * 0.15, 0.75));
+  return g;
+}
+
+function buildParkTrees(rng) {
+  const g = grp(parkBase(rng));
+  const n = 2 + ((rng() * 2) | 0);
+  for (let i = 0; i < n; i++)
+    g.add(tree(rng, (rng() - 0.5) * 0.6, 0.1, (rng() - 0.5) * 0.6, 0.8 + rng() * 0.5));
+  if (rng() < 0.4)
+    g.add(sph(0.1, mat(PAL.leafAlt), (rng() - 0.5) * 0.7, 0.15, (rng() - 0.5) * 0.7));
+  return g;
+}
+
+function buildParkPond(rng) {
+  const g = grp(parkBase(rng));
+  const px = (rng() - 0.5) * 0.2, pz = (rng() - 0.5) * 0.2;
+  g.add(cyl(0.34, 0.38, 0.06, 18, mat(PAL.pond, { roughness: 0.25, metalness: 0.1 }), px, 0.1, pz));
+  for (let i = 0; i < 7; i++) {             // stone ring
+    const a = (i / 7) * Math.PI * 2 + rng() * 0.3;
+    g.add(sph(0.045, mat(PAL.concreteDark), px + Math.cos(a) * 0.38, 0.11, pz + Math.sin(a) * 0.38));
+  }
+  g.add(tree(rng, px + 0.42, 0.1, pz - 0.3, 0.9));
+  for (let i = 0; i < 3; i++) {             // reeds
+    const a = rng() * Math.PI * 2;
+    g.add(cyl(0.014, 0.02, 0.22, 5, mat(PAL.leaf), px + Math.cos(a) * 0.3, 0.2, pz + Math.sin(a) * 0.3));
+  }
+  return g;
+}
+
+function buildParkPath(rng) {
+  const g = grp(parkBase(rng));
+  const strip = box(1.0, 0.025, 0.28, mat(PAL.dirt), 0, 0.112, 0);
+  if (rng() < 0.5) strip.rotation.y = Math.PI / 2;
+  g.add(strip);
+  g.add(tree(rng, (rng() - 0.5) * 0.4, 0.1, (rng() - 0.5) * 0.4 + (rng() < 0.5 ? 0.3 : -0.3), 0.85));
+  if (rng() < 0.5)
+    g.add(sph(0.1, mat(PAL.leafAlt), (rng() - 0.5) * 0.6, 0.15, (rng() - 0.5) * 0.6));
   return g;
 }
 
@@ -302,6 +393,35 @@ function buildAcUnit(rng, dir) {
   return g;
 }
 
+function buildCorner(rng) {
+  // open on +x and +z: a corner bay held up by a column
+  const g = new THREE.Group();
+  const plaster = mat(PAL.plaster[(rng() * PAL.plaster.length) | 0]);
+  g.add(box(1, 0.08, 1, mat(PAL.concreteDark), 0, 0.04, 0));       // floor slab
+  g.add(box(0.07, 0.86, 0.96, plaster, -0.445, 0.51, 0));          // -x wall
+  g.add(box(0.9, 0.86, 0.07, plaster, 0.03, 0.51, -0.445));        // -z wall
+  g.add(box(0.96, 0.03, 0.96, mat(PAL.concrete), 0, 0.095, 0));    // storey band
+  windowSide(g, 1, rng);
+  windowSide(g, 3, rng);
+  g.add(cyl(0.05, 0.06, 0.86, 8, mat(PAL.concreteDark), 0.42, 0.51, 0.42)); // corner column
+  return g;
+}
+
+function buildCornerNotch(rng) {
+  // recessed porch along -x: the body is pulled back, opening a covered niche
+  const g = new THREE.Group();
+  const plaster = mat(PAL.plaster[(rng() * PAL.plaster.length) | 0]);
+  g.add(box(1, 0.08, 1, mat(PAL.concreteDark), 0, 0.04, 0));        // floor slab
+  g.add(box(0.66, 0.86, 0.96, plaster, 0.15, 0.51, 0));             // body recessed from -x
+  g.add(box(1.0, 0.03, 1.0, mat(PAL.concrete), 0, 0.095, 0));       // storey band
+  g.add(box(0.05, 0.42, 0.52, mat(PAL.glass, { roughness: 0.3, metalness: 0.35 }),
+    -0.185, 0.55, -0.18));                                          // window on recessed face
+  g.add(box(0.05, 0.62, 0.34, mat(rng() < 0.5 ? PAL.door : PAL.doorAlt),
+    -0.175, 0.39, 0.22));                                           // door in the recess
+  g.add(box(0.16, 0.03, 0.4, mat(PAL.metalDark), -0.13, 0.8, 0.22));// awning
+  return g;
+}
+
 // ---------- roofs ----------
 function roofBase(rng) {
   const g = new THREE.Group();
@@ -343,8 +463,64 @@ function buildRoofAccess(rng) {
   return g;
 }
 
+function buildRoofPitched(rng) {
+  const g = new THREE.Group();
+  g.add(box(1, 0.12, 1, mat(PAL.roofDeck), 0, 0.06, 0));                     // deck
+  const roofM = mat(rng() < 0.65 ? PAL.terracotta : PAL.brick);
+  const pyr = cone(0.74, 0.44, 4, roofM, 0, 0.34, 0);
+  pyr.rotation.y = Math.PI / 4;                                             // pyramid aligned to the tile
+  g.add(pyr);
+  g.add(sph(0.045, mat(PAL.metalDark), 0, 0.58, 0));                        // finial
+  if (rng() < 0.5) {                                                        // small chimney
+    const cx = rng() < 0.5 ? 0.3 : -0.3, cz = rng() < 0.5 ? 0.25 : -0.25;
+    g.add(box(0.12, 0.3, 0.12, mat(PAL.brick), cx, 0.3, cz));
+    g.add(box(0.16, 0.04, 0.16, mat(PAL.concreteDark), cx, 0.46, cz));
+  }
+  return g;
+}
+
+function buildRoofGarden(rng) {
+  const g = roofBase(rng);
+  const bedM = mat(PAL.wood), soilM = mat(PAL.dirt);
+  g.add(box(0.34, 0.1, 0.66, bedM, -0.26, 0.17, -0.05));                // planter bed A
+  g.add(box(0.28, 0.05, 0.6, soilM, -0.26, 0.22, -0.05));
+  g.add(box(0.62, 0.1, 0.28, bedM, 0.16, 0.17, 0.3));                   // planter bed B
+  g.add(box(0.56, 0.05, 0.22, soilM, 0.16, 0.22, 0.3));
+  const leafM = mat(rng() < 0.5 ? PAL.leaf : PAL.leafAlt);
+  for (let i = 0; i < 4; i++) {                                          // shrubs in bed A
+    const r = 0.045 + rng() * 0.035;
+    g.add(sph(r, leafM, -0.26 + (rng() - 0.5) * 0.16, 0.25 + r * 0.6, -0.05 + (rng() - 0.5) * 0.5));
+  }
+  const flowerM = mat(rng() < 0.5 ? PAL.flowerA : (rng() < 0.6 ? PAL.flowerB : PAL.flowerC));
+  for (let i = 0; i < 3; i++) {                                          // flowers in bed B
+    g.add(sph(0.025, flowerM, 0.16 + (rng() - 0.5) * 0.44, 0.27, 0.3 + (rng() - 0.5) * 0.14));
+  }
+  if (rng() < 0.55) {                                                    // one small tree
+    g.add(cyl(0.025, 0.035, 0.2, 8, mat(PAL.trunk), 0.3, 0.22, -0.28));
+    g.add(sph(0.11, mat(PAL.leafAlt), 0.3, 0.38, -0.28));
+  }
+  return g;
+}
+
+function buildRoofSolar(rng) {
+  const g = roofBase(rng);
+  const panelM = mat(PAL.solar, { roughness: 0.35, metalness: 0.55 });
+  const frameM = mat(PAL.metalDark);
+  for (let i = 0; i < 2; i++) {                                          // two rows of panels
+    const z = -0.16 + i * 0.34;
+    const p = box(0.72, 0.03, 0.3, panelM, 0, 0.26, z);
+    p.rotation.x = 0.3;                                                  // tilted toward +z
+    g.add(p);
+    g.add(box(0.04, 0.14, 0.04, frameM, -0.3, 0.19, z + 0.1));          // legs
+    g.add(box(0.04, 0.14, 0.04, frameM, 0.3, 0.19, z + 0.1));
+  }
+  g.add(box(0.12, 0.16, 0.09, mat(PAL.metal), 0.32, 0.2, 0.3));         // inverter
+  g.add(cyl(0.02, 0.02, 0.16, 6, mat(PAL.metalDark), 0.32, 0.16, 0.22));
+  return g;
+}
+
 // ---------- tile table ----------
-export const CAT = { EMPTY: 0, STREET: 1, SIDEWALK: 2, PLOT: 3, BUILDING: 4, ROOF: 5 };
+export const CAT = { EMPTY: 0, STREET: 1, SIDEWALK: 2, PLOT: 3, BUILDING: 4, ROOF: 5, PARK: 6 };
 const GROUND = [CAT.STREET, CAT.SIDEWALK, CAT.PLOT];
 export const isGroundCat = (c) => GROUND.includes(c);
 
@@ -353,6 +529,7 @@ function def(id, name, cat, build, extra) {
   TILES.push(Object.assign({ id, name, cat, build, faces: null, blockAbove: false }, extra || {}));
 }
 const E = [CAT.EMPTY]; // face constraint: neighbour must be air
+const BR = [CAT.BUILDING, CAT.ROOF]; // face constraint: neighbour must be built-up
 
 def('empty', 'Air', CAT.EMPTY, () => null);
 def('street', 'Street', CAT.STREET, buildStreet);
@@ -366,6 +543,8 @@ def('bench', 'Bench', CAT.SIDEWALK, buildBench, { blockAbove: true });
 def('facade', 'Room floor / facade', CAT.BUILDING, buildFacade);
 def('wall', 'Plain wall floor', CAT.BUILDING, buildWall);
 def('door', 'Entrance', CAT.BUILDING, buildDoor);
+def('corner', 'Corner bay', CAT.BUILDING, buildCorner, { faces: { 0: BR, 2: BR } });
+def('corner_notch', 'Recessed porch', CAT.BUILDING, buildCornerNotch, { faces: { 1: E } });
 def('balcony_px', 'Balcony +X', CAT.BUILDING, (r) => buildBalcony(r, 0), { faces: { 0: E } });
 def('balcony_mx', 'Balcony -X', CAT.BUILDING, (r) => buildBalcony(r, 1), { faces: { 1: E } });
 def('balcony_pz', 'Balcony +Z', CAT.BUILDING, (r) => buildBalcony(r, 2), { faces: { 2: E } });
@@ -389,6 +568,14 @@ def('ac_mz', 'AC unit -Z', CAT.BUILDING, (r) => buildAcUnit(r, 3), { faces: { 3:
 def('roof', 'Flat roof', CAT.ROOF, buildRoof);
 def('roof_hvac', 'Roof + HVAC', CAT.ROOF, buildRoofHvac);
 def('roof_access', 'Roof stairwell', CAT.ROOF, buildRoofAccess);
+def('roof_pitched', 'Pitched roof', CAT.ROOF, buildRoofPitched);
+def('roof_garden', 'Roof garden', CAT.ROOF, buildRoofGarden);
+def('roof_solar', 'Roof solar', CAT.ROOF, buildRoofSolar);
+def('park_meadow', 'Park meadow', CAT.PARK, buildParkMeadow);
+def('park_hill', 'Park hill', CAT.PARK, buildParkHill);
+def('park_trees', 'Park grove', CAT.PARK, buildParkTrees);
+def('park_pond', 'Park pond', CAT.PARK, buildParkPond);
+def('park_path', 'Park path', CAT.PARK, buildParkPath);
 
 export const TILE_BY_ID = Object.fromEntries(TILES.map((t) => [t.id, t]));
 
