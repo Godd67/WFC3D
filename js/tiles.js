@@ -246,6 +246,11 @@ function shell(rng) {
   const g = new THREE.Group();
   const plaster = mat(PAL.plaster[(rng() * PAL.plaster.length) | 0]);
   g.add(box(1, 0.08, 1, mat(PAL.concreteDark), 0, 0.04, 0));   // floor slab
+  // foundation skirt: spans local y -0.9..0 so the bottom storey (grid y=1)
+  // reaches down to the lot-slab top (world 0.1) instead of floating; on upper
+  // floors it is hidden inside the storey below. Inset 0.94 < 0.96 wall body
+  // to avoid coplanar sides with the floor beneath.
+  g.add(box(0.94, 0.9, 0.94, mat(PAL.concreteDark), 0, -0.45, 0));
   g.add(box(0.96, 0.86, 0.96, plaster, 0, 0.51, 0));           // wall body
   g.add(box(1.0, 0.03, 1.0, mat(PAL.concrete), 0, 0.095, 0));  // storey band
   return g;
@@ -398,6 +403,7 @@ function buildCorner(rng) {
   const g = new THREE.Group();
   const plaster = mat(PAL.plaster[(rng() * PAL.plaster.length) | 0]);
   g.add(box(1, 0.08, 1, mat(PAL.concreteDark), 0, 0.04, 0));       // floor slab
+  g.add(box(0.94, 0.9, 0.94, mat(PAL.concreteDark), 0, -0.45, 0)); // foundation skirt
   g.add(box(0.07, 0.86, 0.96, plaster, -0.445, 0.51, 0));          // -x wall
   g.add(box(0.9, 0.86, 0.07, plaster, 0.03, 0.51, -0.445));        // -z wall
   g.add(box(0.96, 0.03, 0.96, mat(PAL.concrete), 0, 0.095, 0));    // storey band
@@ -412,6 +418,7 @@ function buildCornerNotch(rng) {
   const g = new THREE.Group();
   const plaster = mat(PAL.plaster[(rng() * PAL.plaster.length) | 0]);
   g.add(box(1, 0.08, 1, mat(PAL.concreteDark), 0, 0.04, 0));        // floor slab
+  g.add(box(0.94, 0.9, 0.94, mat(PAL.concreteDark), 0, -0.45, 0));  // foundation skirt
   g.add(box(0.66, 0.86, 0.96, plaster, 0.15, 0.51, 0));             // body recessed from -x
   g.add(box(1.0, 0.03, 1.0, mat(PAL.concrete), 0, 0.095, 0));       // storey band
   g.add(box(0.05, 0.42, 0.52, mat(PAL.glass, { roughness: 0.3, metalness: 0.35 }),

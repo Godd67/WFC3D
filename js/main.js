@@ -234,6 +234,8 @@ $('seed').value = String(seed = randomSeed());
 setStatus('ready — press Generate');
 requestAnimationFrame(tick);
 startGeneration(seed);
+// debug handle for console inspection / headless checks
+window.__WFC = { scene, piecesRoot, get wfc() { return wfc; }, TILES, CAT, GRID, NX, NZ, CX, CZ };
 window.__WFC_BOOTED = true;
 // If the page's boot fallback already fired (slow CDN load), dismiss it now.
 document.getElementById('err').style.display = 'none';
